@@ -1,0 +1,23 @@
+package com.example.Employee.dto;
+
+
+import jakarta.validation.constraints.Email;
+import jakarta.validation.constraints.Positive;
+import lombok.Getter;
+import lombok.Setter;
+
+//this class is for PATCH request
+@Setter
+@Getter
+public class EmployeePatchRequest {
+    private String name;
+    @Email
+    private String email;
+    private Long departmentId;
+    @Positive
+    private Double salary;      //double salary by default returns 0.0 but Doubles returns null
+
+    public EmployeePatchRequest() {
+    }
+
+}
