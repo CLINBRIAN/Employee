@@ -25,6 +25,8 @@ public class EmployeeRequest {
     @Positive
     private Double salary;
 
+    private String phoneNumber;
+
     public EmployeeRequest() {
     }
 }

@@ -15,7 +15,11 @@ public class EmployeePatchRequest {
     private String email;
     private Long departmentId;
     @Positive
-    private Double salary;      //double salary by default returns 0.0 but Doubles returns null
+    private Double salary;
+
+    private String phoneNumber;
+
+    //double salary by default returns 0.0 but Doubles returns null
 
     public EmployeePatchRequest() {
     }

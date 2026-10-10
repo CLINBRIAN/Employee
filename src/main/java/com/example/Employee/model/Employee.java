@@ -37,6 +37,9 @@ public class Employee {
     @Positive
     private double salary;
 
+    @Column(name="phone_number", length = 30)
+    private String phoneNumber;
+
     //this is for optimistic concurrency. you can look for pessimistic locking in the repository
     @Version
     private Long version;

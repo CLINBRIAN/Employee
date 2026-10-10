@@ -45,17 +45,11 @@ public class EmployeeService {
                 employeeRequest.getEmail(),
                 department,
                 employeeRequest.getSalary());
+        employee.setPhoneNumber(employeeRequest.getPhoneNumber());
 
         employeeRepository.save(employee);
 
-        EmployeeResponse response = new EmployeeResponse(
-                employee.getId(),
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary()
-        );
-        return response;
+     return toResponse(employee);
 
     }
 
@@ -73,7 +67,6 @@ public class EmployeeService {
                 .orElseThrow(() ->
                         new EmployeeNotFoundException("Employee " + id + " not found"));
 
-
     }
 
     //USING DTO
@@ -85,14 +78,7 @@ public class EmployeeService {
 
         System.out.println("Department  " + employee.getDepartment().getName());
 
-        EmployeeResponse response = new EmployeeResponse(
-                employee.getId(),
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary());
-
-        return response;
+        return toResponse(employee);
 
     }
 
@@ -100,14 +86,10 @@ public class EmployeeService {
     @Transactional(readOnly = true)
     public List<EmployeeResponse> getAllEmployees() {
         List<Employee> employees = employeeRepository.findAll();
+
         return employees.stream()
-                .map(employee -> new EmployeeResponse(
-                        employee.getId(),
-                        employee.getName(),
-                        employee.getEmail(),
-                        employee.getDepartment().getName(),
-                        employee.getSalary()
-                )).toList();
+                .map(this::toResponse)
+                .toList();
     }
 
     @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN') or" +
@@ -132,17 +114,12 @@ public class EmployeeService {
         employee.setDepartment(department);
         employee.setEmail(updatedEmployee.getEmail());
         employee.setSalary(updatedEmployee.getSalary());
+        employee.setPhoneNumber(updatedEmployee.getPhoneNumber());
         //employeeRepository.save(employee);   //no need bcos of dirty checking
         System.out.println("After update: " + employee.getVersion());
         //Employee →  EmployeeResponse
 
-        EmployeeResponse response = new EmployeeResponse(
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary()
-        );
-        return response;
+        return toResponse(employee);
 
     }
 
@@ -160,14 +137,7 @@ public class EmployeeService {
         Employee employeeToDelete = findEmployeeById(id);
         employeeRepository.deleteById(id);
 
-        return new EmployeeResponse(
-                employeeToDelete.getId(),
-                employeeToDelete.getName(),
-                employeeToDelete.getEmail(),
-                employeeToDelete.getDepartment().getName(),
-                employeeToDelete.getSalary()
-        );
-
+        return toResponse(employeeToDelete);
     }
 
     //PATCH /employees/2     ↓
@@ -200,28 +170,19 @@ public class EmployeeService {
         if (patchRequest.getSalary() != null) {
             employee.setSalary(patchRequest.getSalary());
         }
+        if (patchRequest.getPhoneNumber()!= null){
+            employee.setPhoneNumber(patchRequest.getPhoneNumber());
+        }
         //employeeRepository.save(employee);
 
-        EmployeeResponse response = new EmployeeResponse(
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary()
-        );
-        return response;
+       return toResponse(employee);
     }
 
     public List<EmployeeResponse> getEmployeesBySalary(double salary) {
         List<Employee> employees = employeeRepository.findBySalaryLessThanEqual(salary);
 
         return employees.stream()
-                .map(employee -> new EmployeeResponse(
-                        employee.getId(),
-                        employee.getName(),
-                        employee.getEmail(),
-                        employee.getDepartment().getName(),
-                        employee.getSalary()
-                ))
+                .map(this::toResponse)
                 .toList();
     }
 
@@ -229,13 +190,7 @@ public class EmployeeService {
         List<Employee> employees = employeeRepository.findByDepartment_NameAndSalaryGreaterThan(department, salary);
 
         return employees.stream()
-                .map(employee -> new EmployeeResponse(
-                        employee.getId(),
-                        employee.getName(),
-                        employee.getEmail(),
-                        employee.getDepartment().getName(),
-                        employee.getSalary()
-                )).toList();
+                .map(this::toResponse).toList();
     }
 
     public List<EmployeeResponse> getEmployeesBySalaryAndDepartments(double salary,
@@ -243,26 +198,15 @@ public class EmployeeService {
         List<Employee> employees = employeeRepository.findBySalaryGreaterThanAndDepartment_NameIn(salary, departments);
 
         return employees.stream()
-                .map(employee -> new EmployeeResponse(
-                        employee.getId(),
-                        employee.getName(),
-                        employee.getEmail(),
-                        employee.getDepartment().getName(),
-                        employee.getSalary()
-                )).toList();
+                .map(this::toResponse).toList();
     }
 
     public List<EmployeeResponse> getEmployeesOrderedByName() {
         List<Employee> employees = employeeRepository.findAllByOrderByNameDesc();
 
         return employees.stream()
-                .map(employee -> new EmployeeResponse(
-                        employee.getId(),
-                        employee.getName(),
-                        employee.getEmail(),
-                        employee.getDepartment().getName(),
-                        employee.getSalary()
-                )).toList();
+                .map(this::toResponse)
+                .toList();
     }
 
     public Page<EmployeeResponse> getAllEmployees(Pageable pageable) {
@@ -270,38 +214,20 @@ public class EmployeeService {
         Page<Employee> employees = employeeRepository.findAll(pageable);
 
         return employees
-                .map(employee -> new EmployeeResponse(
-                        employee.getId(),
-                        employee.getName(),
-                        employee.getEmail(),
-                        employee.getDepartment().getName(),
-                        employee.getSalary()
-                ));
+                .map(this::toResponse);
 
     }
 
     public Page<EmployeeResponse> findEmployeeByDepartment(String department, Pageable pageable) {
         Page<Employee> employees = employeeRepository.findByDepartment_Name(department, pageable);
 
-        return employees.map(employee -> new EmployeeResponse(
-                employee.getId(),
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary()
-        ));
+        return employees.map(this::toResponse);
     }
 
     public Page<EmployeeResponse> searchEmployee(String department, Double minSalary, Pageable pageable) {
         Page<Employee> employees = employeeRepository.searchEmployee(department, minSalary, pageable);
 
-        return employees.map(employee -> new EmployeeResponse(
-                employee.getId(),
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary()
-        ));
+        return employees.map(this::toResponse);
     }
 
     //this method when using update using pessimistic locking
@@ -326,13 +252,7 @@ public class EmployeeService {
 //            Thread.currentThread().interrupt();
 //        }
 
-        return new EmployeeResponse(
-                employee.getId(),
-                employee.getName(),
-                employee.getEmail(),
-                employee.getDepartment().getName(),
-                employee.getSalary()
-        );
+        return toResponse(employee);
 
     }
 
@@ -358,6 +278,21 @@ public class EmployeeService {
 
     public List<EmployeeSummary> getEmployeeSummaries() {
         return employeeRepository.findEmployeeSummaries();
+    }
+
+
+
+    //private HELPER, is a useful refactoring because your service has many repeated mappings.
+    private EmployeeResponse toResponse(Employee employee){
+        var response = new EmployeeResponse();
+        response.setId(employee.getId());
+        response.setName(employee.getName());
+        response.setEmail(employee.getEmail());
+        response.setDepartment(employee.getDepartment().getName());
+        response.setSalary(employee.getSalary());
+        response.setPhoneNumber(employee.getPhoneNumber());
+
+        return response;
     }
 
 }
