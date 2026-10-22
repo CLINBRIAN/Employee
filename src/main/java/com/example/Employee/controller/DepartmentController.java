@@ -8,7 +8,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
-import java.util.List;
+        import java.util.List;
 
 @RestController
 @RequestMapping("/department")
@@ -37,9 +37,9 @@ public class DepartmentController {
     @PutMapping("/{id}")
     public ResponseEntity<DepartmentResponse> updateDepartment(@Valid @PathVariable Long id,
                                                                @RequestBody DepartmentRequest request){
-       DepartmentResponse response =  departmentService.updateDepartment(id, request);
+        DepartmentResponse response =  departmentService.updateDepartment(id, request);
 
-       return ResponseEntity.ok(response);
+        return ResponseEntity.ok(response);
     }
 
     @DeleteMapping("/{id}")

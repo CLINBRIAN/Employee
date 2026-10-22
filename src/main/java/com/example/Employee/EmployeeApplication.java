@@ -1,18 +1,17 @@
 package com.example.Employee;
 
-import com.example.Employee.model.Employee;
 
 import com.example.Employee.repository.EmployeeRepository;
-import com.example.Employee.service.EmployeeService;
+
 import lombok.RequiredArgsConstructor;
+import org.flywaydb.core.Flyway;
+import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.crypto.password.PasswordEncoder;
-import org.springframework.transaction.annotation.Transactional;
 
-import java.util.List;
 
 @SpringBootApplication
 @RequiredArgsConstructor
@@ -38,5 +37,24 @@ public class EmployeeApplication {
         };
 
     }
+//@Bean
+//    ApplicationRunner inspectFlyway(Flyway flyway) {
+//        return args -> {
+//            System.out.println("\n===== FLYWAY MIGRATION DIAGNOSTIC =====");
+//
+//            for (var migration : flyway.info().all()) {
+//                System.out.println(
+//                        migration.getVersion() + " | " +
+//                                migration.getDescription() + " | " +
+//                                migration.getType() + " | " +
+//                                migration.getScript() + " | " +
+//                                migration.getState()
+//                );
+//            }
+//
+//            System.out.println("===== END DIAGNOSTIC =====\n");
+//        };
+//    }
+
 
 }

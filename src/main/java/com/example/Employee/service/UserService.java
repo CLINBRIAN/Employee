@@ -28,16 +28,6 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final EmployeeRepository employeeRepository;
 
-    public User findUserById(Long id) {
-        return userRepository.findById(id).orElseThrow(()
-                -> new RuntimeException("user not found"));
-    }
-
-    public User findUserByUsername(String username) {
-        return userRepository.findByUsername(username).orElseThrow(() ->
-                new RuntimeException("user not found"));
-    }
-
     @Transactional
     public UserResponse createUser(UserRequest userRequest) {
         Employee employee = employeeRepository.findById(userRequest.getEmployeeId()).orElseThrow(() ->

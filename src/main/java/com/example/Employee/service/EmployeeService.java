@@ -29,6 +29,7 @@ public class EmployeeService {
 
     private final EmployeeRepository employeeRepository;
     private final DepartmentRepository departmentRepository;
+    private final AuditLogService auditLogService;
 
     //    public Employee addEmployee(Employee employee) {    //this was before DTO
 //        return employeeRepository.save(employee);
@@ -49,7 +50,10 @@ public class EmployeeService {
 
         employeeRepository.save(employee);
 
-     return toResponse(employee);
+//this is now to call the audit Log
+        auditLogService.logAction("CREATE", "Employee", employee.getId());
+
+        return toResponse(employee);
 
     }
 
@@ -71,7 +75,8 @@ public class EmployeeService {
 
     //USING DTO
 
-    @PreAuthorize("isAuthenticated()")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN') or " +
+            "@employeeSecurity.canModify(authentication, #id)")
     @Transactional(readOnly = true)
     public EmployeeResponse getEmployeeById(Long id) {                     //API representation
         Employee employee = findEmployeeById(id);
@@ -117,7 +122,8 @@ public class EmployeeService {
         employee.setPhoneNumber(updatedEmployee.getPhoneNumber());
         //employeeRepository.save(employee);   //no need bcos of dirty checking
         System.out.println("After update: " + employee.getVersion());
-        //Employee →  EmployeeResponse
+//this is now to call the audit Log
+        auditLogService.logAction("UPDATE", "Employee", employee.getId());
 
         return toResponse(employee);
 
@@ -136,6 +142,8 @@ public class EmployeeService {
         /// later
         Employee employeeToDelete = findEmployeeById(id);
         employeeRepository.deleteById(id);
+
+        auditLogService.logAction("DELETE","Employee", employeeToDelete.getId());
 
         return toResponse(employeeToDelete);
     }
@@ -170,12 +178,14 @@ public class EmployeeService {
         if (patchRequest.getSalary() != null) {
             employee.setSalary(patchRequest.getSalary());
         }
-        if (patchRequest.getPhoneNumber()!= null){
+        if (patchRequest.getPhoneNumber() != null) {
             employee.setPhoneNumber(patchRequest.getPhoneNumber());
         }
         //employeeRepository.save(employee);
 
-       return toResponse(employee);
+        auditLogService.logAction("UPDATE", "Employee", employee.getId());
+
+        return toResponse(employee);
     }
 
     public List<EmployeeResponse> getEmployeesBySalary(double salary) {
@@ -281,9 +291,8 @@ public class EmployeeService {
     }
 
 
-
     //private HELPER, is a useful refactoring because your service has many repeated mappings.
-    private EmployeeResponse toResponse(Employee employee){
+    private EmployeeResponse toResponse(Employee employee) {
         var response = new EmployeeResponse();
         response.setId(employee.getId());
         response.setName(employee.getName());

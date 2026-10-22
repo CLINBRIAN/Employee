@@ -40,7 +40,7 @@ public class Employee {
     @Column(name="phone_number", length = 30)
     private String phoneNumber;
 
-    //this is for optimistic concurrency. you can look for pessimistic locking in the repository
+    //this is for optimistic locking concurrency. you can look for pessimistic locking in the repository
     @Version
     private Long version;
 

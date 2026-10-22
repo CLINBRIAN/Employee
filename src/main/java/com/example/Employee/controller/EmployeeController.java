@@ -41,6 +41,7 @@ public class EmployeeController {
     public List<EmployeeResponse> getAllEmployees(){
         return employeeService.getAllEmployees();
     }
+
     @PutMapping("/{id}")
     public EmployeeResponse updateEmployee(@Valid @RequestBody EmployeeRequest updatedEmployee,
                                            @PathVariable Long id){

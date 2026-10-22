@@ -20,9 +20,9 @@ public class JwtService {
     }
 
 
-    public String generateToken(String usuername, String role) {
+    public String generateToken(String username, String role) {
         return Jwts.builder()
-                .subject(usuername)
+                .subject(username)
                 .claim("role", role)
                 .issuedAt(new Date())
                 .expiration(new Date(System.currentTimeMillis() + 1000 * 60 * 15))
