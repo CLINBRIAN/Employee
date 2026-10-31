@@ -44,6 +44,8 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Date;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -1292,5 +1294,14 @@ public class EmployeeIntegrationTest {
 
     }
 
+    @Test
+    void inspectEmployeeSalaryDepartmentIndex() {
+        List<Map<String, Object>> indexes = jdbcTemplate.queryForList(
+                "SHOW INDEX FROM employee WHERE Key_name = ?",
+                "idx_employee_salary_department"
+        );
+
+        System.out.println("Employee index: " + indexes);
+    }
 
 }

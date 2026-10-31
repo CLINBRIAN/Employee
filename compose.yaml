@@ -1,0 +1,97 @@
+  #two services:
+  #1. for mysql — runs the isolated employee_docker_test database.
+services:
+  mysql: #MYSQL service hostname
+   image: mysql:8.0
+
+   environment:
+     MYSQL_DATABASE: ${MYSQL_DATABASE}
+     MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+
+     MYSQL_USER: ${MYSQL_USER}
+     MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+
+#This make your Docker MySQL database persistent
+   volumes:
+      - mysql_data:/var/lib/mysql
+
+   healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+#2. for employee-api — builds and runs your Spring Boot application.
+  employee-api: #names our spring boot service
+       image: employee-employee-api:1.0.0
+       build: . #tells Docker Compose to build the image using the Dockerfile in the current project directory (.)
+
+       depends_on:
+        mysql:
+         condition: service_healthy
+
+       ports:
+        - "127.0.0.1:8080:8080" #Browser → Host port 8080 → Container port 8080 → Spring Boot. makes it only accessible in my local comp
+
+       environment:
+        SPRING_DATASOURCE_URL: jdbc:mysql://mysql:3306/employee_docker_test
+        DB_USERNAME: ${DB_USERNAME}
+        DB_PASSWORD: ${DB_PASSWORD}
+        JWT_SECRET: ${JWT_SECRET}
+        ADMIN_USERNAME: ${ADMIN_USERNAME}
+        ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+        ADMIN_EMPLOYEE_ID: ${ADMIN_EMPLOYEE_ID}
+         # to make sure that admin is created successfully once the app runs
+        APP_BOOTSTRAP_ADMIN_ENABLED: ${APP_BOOTSTRAP_ADMIN_ENABLED}
+
+       healthcheck:
+          test: [ "CMD", "curl", "-f", "http://localhost:8080/actuator/health" ]
+          interval: 30s
+          timeout: 5s
+          retries: 3
+          start_period: 40s
+
+       restart: unless-stopped
+
+       deploy:         #memory limits to 768MB
+         resources:
+           limits:
+             memory: 768M
+             cpus: "1.0"
+  prometheus:
+    image: prom/prometheus:latest
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+        - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+        - prometheus_data:/prometheus
+    command:
+        - "--config.file=/etc/prometheus/prometheus.yml"
+        - "--storage.tsdb.path=/prometheus"
+    depends_on:
+        employee-api:
+          condition: service_healthy
+    restart: unless-stopped
+
+  grafana:
+      image: grafana/grafana:latest
+      ports:
+        - "127.0.0.1:3000:3000"
+      environment:
+        GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+        GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+      volumes:
+        - grafana_data:/var/lib/grafana
+      depends_on:
+        - prometheus
+      restart: unless-stopped
+
+volumes:
+ mysql_data:
+ prometheus_data:
+ grafana_data:
+
+
+
+
+

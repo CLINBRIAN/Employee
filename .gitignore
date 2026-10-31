@@ -39,3 +39,5 @@ build/
 
 # Local machine configuration
 application-local.properties
+
+employee_docker_test_backup.sql

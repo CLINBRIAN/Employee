@@ -11,7 +11,6 @@ import java.time.LocalDateTime;
 @Table(name = "audit_log")
 @Getter
 @Setter
-@AllArgsConstructor
 public class AuditLog {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
