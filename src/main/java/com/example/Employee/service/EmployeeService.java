@@ -304,4 +304,22 @@ public class EmployeeService {
         return response;
     }
 
+//    @PreAuthorize("hasRole('SUPER_ADMIN')")
+//    @Transactional(readOnly = true)
+//    public void simulateLongRunningTransaction(Long id) {
+//        Employee employee = findEmployeeById(id);
+//
+//        System.out.println(
+//                "Transaction started for employee: " + employee.getId()
+//        );
+//
+//        try {
+//            Thread.sleep(20000);
+//        } catch (InterruptedException e) {
+//            Thread.currentThread().interrupt();
+//            throw new RuntimeException("Transaction interrupted", e);
+//        }
+//
+//        System.out.println("Transaction finishing...");
+//    }
 }

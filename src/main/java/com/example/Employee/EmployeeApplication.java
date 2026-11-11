@@ -9,12 +9,14 @@ import org.springframework.boot.ApplicationRunner;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.cache.annotation.EnableCaching;
 import org.springframework.context.annotation.Bean;
 import org.springframework.security.crypto.password.PasswordEncoder;
 
 
 @SpringBootApplication
 @RequiredArgsConstructor
+@EnableCaching
 public class EmployeeApplication {
 
     public static void main(String[] args) {
@@ -37,6 +39,12 @@ public class EmployeeApplication {
         };
 
     }
+//    @Bean
+//    ApplicationRunner inspectCacheConfig(RedisCacheConfiguration config) {
+//        return args -> System.out.println(
+//                "REDIS CACHE CONFIG: " + config
+//        );
+//    }
 //@Bean
 //    ApplicationRunner inspectFlyway(Flyway flyway) {
 //        return args -> {

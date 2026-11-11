@@ -115,4 +115,8 @@ public class EmployeeController {
         return employeeService.getEmployeeSummaries();
     }
 
+//    @GetMapping("/test-long-transaction/{id}")
+//    public void testLongTransaction(@PathVariable Long id) {
+//        employeeService.simulateLongRunningTransaction(id);
+//    }
 }

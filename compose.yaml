@@ -4,6 +4,9 @@ services:
   mysql: #MYSQL service hostname
    image: mysql:8.0
 
+   ports:
+     - "127.0.0.1:3307:3306"
+
    environment:
      MYSQL_DATABASE: ${MYSQL_DATABASE}
      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
@@ -29,6 +32,8 @@ services:
        depends_on:
         mysql:
          condition: service_healthy
+        redis:
+           condition: service_healthy
 
        ports:
         - "127.0.0.1:8080:8080" #Browser → Host port 8080 → Container port 8080 → Spring Boot. makes it only accessible in my local comp
@@ -43,6 +48,9 @@ services:
         ADMIN_EMPLOYEE_ID: ${ADMIN_EMPLOYEE_ID}
          # to make sure that admin is created successfully once the app runs
         APP_BOOTSTRAP_ADMIN_ENABLED: ${APP_BOOTSTRAP_ADMIN_ENABLED}
+         #hostname is redis bcos that's the compose service name.
+        SPRING_DATA_REDIS_HOST: redis
+        SPRING_DATA_REDIS_PORT: 6379
 
        healthcheck:
           test: [ "CMD", "curl", "-f", "http://localhost:8080/actuator/health" ]
@@ -58,6 +66,7 @@ services:
            limits:
              memory: 768M
              cpus: "1.0"
+
   prometheus:
     image: prom/prometheus:latest
     ports:
@@ -85,6 +94,27 @@ services:
       depends_on:
         - prometheus
       restart: unless-stopped
+
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6379:6379"
+    healthcheck:
+     test: [ "CMD", "redis-cli", "ping" ]
+     interval: 10s
+     timeout: 5s
+     retries: 5
+    restart: unless-stopped
+
+  redis-exporter:
+    image: oliver006/redis_exporter:latest
+    environment:
+      REDIS_ADDR: redis://redis:6379
+    depends_on:
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
  mysql_data:
