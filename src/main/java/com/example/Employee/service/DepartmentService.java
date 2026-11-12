@@ -16,6 +16,8 @@ import org.springframework.cache.annotation.Cacheable;
 import org.springframework.dao.DataAccessException;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.config.ScheduledTask;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -24,6 +26,7 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ScheduledFuture;
 
 @Service
 @RequiredArgsConstructor
@@ -32,6 +35,7 @@ public class DepartmentService {
     private final DepartmentRepository departmentRepository;
     private final CacheManager cacheManager;
     private final StringRedisTemplate stringRedisTemplate;
+    private final TaskScheduler  redisLockTaskScheduler;
 
     @Transactional
     public DepartmentResponse createDepartment(DepartmentRequest departmentRequest) {
@@ -115,6 +119,10 @@ public class DepartmentService {
                 }
             }
             if (Boolean.TRUE.equals(lockAcquired)) {
+                //we want to renew the lock if not done, immediately
+                ScheduledFuture<?> renewalTask = redisLockTaskScheduler.scheduleAtFixedRate(() ->
+                                renewLock(lockKey, lockToken), Duration.ofSeconds(10)
+                        );
                 try {
                     //check cache again after acquiring the lock
                     cached = getCacheDepartment(cache, id);
@@ -147,6 +155,8 @@ public class DepartmentService {
 
                     return response;
                 } finally {
+                    //renewal task is cancelled when the lock owner finishes, before releasing the Redis lock.
+                    renewalTask.cancel(false);
                     //release only if this request still owns the lock
                     try {
                         stringRedisTemplate.execute(
@@ -180,6 +190,13 @@ public class DepartmentService {
 
     private DepartmentResponse loadDepartment(Long id) {
         log.info("Loading department {} from database", id);
+        try {
+            Thread.sleep(45_000);
+        }catch (InterruptedException ex){
+            Thread.currentThread().interrupt();
+            throw new RuntimeException(ex);
+        }
+
         Department department = departmentRepository.findById(id).orElse(null);
 
         if (department == null) {
@@ -217,14 +234,35 @@ public class DepartmentService {
             log.warn("could not store negative department cache. ", ex);
         }
     }
- //THIS IS Redis Lua script. Read the current lock token.Compare it with the token supplied by the request.Delete the lock only if the tokens match.Otherwise, leave the lock untouched.
+ //THIS IS REDIS LUA script.
     private static final DefaultRedisScript<Long> RELEASE_LOCK_SCRIPT =
             new DefaultRedisScript<>(
-                    "if redis.call('get', KEYS[1]) == ARGV[1]" +
-                            "then return redis.call('del', KEYS[1])" +
-                            "else return 0 end ",
+                    "if redis.call('get', KEYS[1]) == ARGV[1]" + //Read the current lock token. Compare it with the token supplied by the request.
+                            "then return redis.call('del', KEYS[1])" + //Delete the lock only if the tokens match.
+                            "else return 0 end ", //Otherwise, leave the lock untouched.
                     Long.class
             );
+    //RENEWAL script
+    private static final DefaultRedisScript<Long> RENEWAL_LOCK_SCRIPT =
+            new DefaultRedisScript<>(
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then " +   //Reads the lock stored in Redis.Checks whether its token matches the requesting thread's token.
+                            "return redis.call('expire', KEYS[1], ARGV[2]) "+  //If it matches, extends the lock by the supplied number of seconds
+                            "else return 0 end", //f it doesn't match, returns 0 and leaves the lock untouched.
+                    Long.class
+            );
+    //renewal lock
+    private void renewLock(String lockKey, String lockToken){
+        try {
+            stringRedisTemplate.execute(
+                    RENEWAL_LOCK_SCRIPT,
+                    List.of(lockKey),
+                    lockToken,
+                    "30"    //how long the lock remains valid after each successful renewal.
+            );
+        }catch (DataAccessException ex){  //if redis is unavailable,
+            log.warn("could not renew RedisLock: {}", lockKey, ex);
+        }
+    }
 
     private DepartmentResponse getCacheDepartment(Cache cache, Long id) {
         try {

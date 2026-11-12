@@ -12,6 +12,8 @@ import org.springframework.data.redis.connection.RedisConnectionFactory;
 import org.springframework.data.redis.serializer.JacksonJsonRedisSerializer;
 import org.springframework.data.redis.serializer.RedisSerializationContext;
 import org.springframework.data.redis.serializer.RedisSerializer;
+import org.springframework.scheduling.TaskScheduler;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.type.TypeFactory;
 
@@ -27,7 +29,7 @@ public class RedisCacheConfig implements CachingConfigurer { //Spring reads this
     public RedisCacheConfiguration redisCacheConfiguration() {
 
         return RedisCacheConfiguration.defaultCacheConfig() //This creates a default Redis cache configuration
-                .entryTtl((key, value)-> Duration.ofMinutes(10).plusSeconds(ThreadLocalRandom.current().nextLong(0,121))) //TTL jitter time included
+                .entryTtl((key, value) -> Duration.ofMinutes(10).plusSeconds(ThreadLocalRandom.current().nextLong(0, 121))) //TTL jitter time included
                 .serializeValuesWith(
                         RedisSerializationContext.SerializationPair
                                 .fromSerializer(RedisSerializer.json())
@@ -68,4 +70,12 @@ public class RedisCacheConfig implements CachingConfigurer { //Spring reads this
         return new RedisCacheErrorHandler();
     }
 
+    //for Lock renewal- extending time for a first request to prevent it from expiring before done collecting data from mySQL
+    @Bean
+    public TaskScheduler redisLockTaskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(2); //This tells Spring to create two worker threads for scheduled tasks.
+        scheduler.setThreadNamePrefix("redis-lock-renewal-");
+        return scheduler;
+    }
 }
