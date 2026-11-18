@@ -10,6 +10,7 @@ import com.example.Employee.repository.DepartmentRepository;
 import com.example.Employee.repository.EmployeeRepository;
 import com.example.Employee.repository.UserRepository;
 import com.example.Employee.service.AuditLogService;
+import com.example.Employee.service.DepartmentService;
 import com.example.Employee.service.UserService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Jwts;
@@ -22,6 +23,7 @@ import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -31,6 +33,7 @@ import org.springframework.test.context.TestPropertySource;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -44,8 +47,11 @@ import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.Date;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -86,6 +92,12 @@ public class EmployeeIntegrationTest {
     AuditLogService auditLogService;
     @Autowired
     AuditLogRepository auditLogRepository;
+
+    @Autowired
+    DepartmentService departmentService;
+
+    @Autowired
+    StringRedisTemplate stringRedisTemplate;
 
     @Autowired
     PlatformTransactionManager transactionManager; //this is for transaction boundary test, to manage transactions.
@@ -1266,7 +1278,7 @@ public class EmployeeIntegrationTest {
                 )
         );
 
-                         ////what happens :
+        ////what happens :
         // EmployeeService.updateEmployee() starts its transaction.
         //The Employee's fields are changed.
         //auditLogService.logAction() runs inside that same transaction.
@@ -1274,7 +1286,7 @@ public class EmployeeIntegrationTest {
         //The exception escapes the update method, so Spring rolls back the transaction.
 
         long auditBefore = auditLogRepository.count();
-        var updateResponse =restTemplate.exchange(
+        var updateResponse = restTemplate.exchange(
                 "/employees/" + empId,
                 HttpMethod.PUT,
                 httpEntity,
@@ -1303,5 +1315,250 @@ public class EmployeeIntegrationTest {
 
         System.out.println("Employee index: " + indexes);
     }
+
+    //Add the timeout integration test
+    @Test
+    void updateDepartmentShouldTimeoutWhenRedisLockIsAlreadyHeld() {
+        //create a department in MySQL
+        Department department = new Department();
+        department.setName("Engineering");
+
+        Department savedDepartment = departmentRepository.saveAndFlush(department);
+
+        //manually acquire the same redis lock used by DepartmentService
+        String lockKey = "lock.departments:" + savedDepartment.getId();
+        String lockToken = UUID.randomUUID().toString();
+
+        boolean lockCreated = stringRedisTemplate.opsForValue()
+                .setIfAbsent(lockKey, lockToken, Duration.ofMinutes(5));
+
+        assertTrue(Boolean.TRUE.equals(lockCreated));
+
+        try {
+            //prepare the update request to acquire the lock
+            DepartmentRequest request = new DepartmentRequest();
+            request.setName("updated Engineering");
+
+            //measure how long updatedDepartment waits
+            long start = System.nanoTime();
+            assertThrows(IllegalStateException.class, () ->
+                    departmentService.updateDepartment(savedDepartment.getId(), request));
+
+            long elapseMillis = Duration.ofNanos(System.nanoTime() - start).toMillis();
+
+            //verify that it waited approximately 5 secs
+            assertTrue(elapseMillis >= 5000, "Expected the lock acquisition to time out after 5 secs");
+
+            //verify that MySQL was not updated
+            Department unchanged = departmentRepository.findById(savedDepartment.getId()).orElseThrow();
+
+            assertEquals("Engineering", unchanged.getName());
+        } finally { //finally is about guaranteed cleanup, not preventing the update from succeeding.
+            //remove the test lock
+            stringRedisTemplate.delete(lockKey);
+        }
+    }
+
+    //smoke test concurrency in  updateDepartment
+    @Test
+    void concurrentUpdatesToSameDepartmentShouldCompleteSuccessfully() throws Exception {
+        Department department = new Department();
+        department.setName("Engineering");
+        Department savedDepartment = departmentRepository.saveAndFlush(department);
+
+        ExecutorService executor = Executors.newFixedThreadPool(2);
+
+        CountDownLatch ready = new CountDownLatch(2);  //	Coordinates when threads proceed
+        CountDownLatch start = new CountDownLatch(1);
+
+        try {
+
+            Future<DepartmentResponse> firstUPdate = executor.submit(() -> {
+                ready.countDown(); //ensures both worker threads are prepared before we start.
+                start.await();     //ensures both worker threads wait until the main test releases them together., Wait until the countdown reaches zero.
+
+                DepartmentRequest request = new DepartmentRequest();
+                request.setName("Research");
+
+                return departmentService.updateDepartment(savedDepartment.getId(), request);
+
+            });
+
+            Future<DepartmentResponse> secondUpdate = executor.submit(() -> {
+                ready.countDown(); //ensures both worker threads are prepared before we start.
+                start.await();     //ensures both worker threads wait until the main test releases them together., Wait until the countdown reaches zero.
+
+                DepartmentRequest request = new DepartmentRequest();
+                request.setName("Finance");
+
+                return departmentService.updateDepartment(savedDepartment.getId(), request);
+            });
+
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+
+            //release both threads at nearly same time
+            start.countDown();
+
+            assertEquals("Research", firstUPdate.get(15, TimeUnit.SECONDS).getName());
+            assertEquals("Finance", secondUpdate.get(15, TimeUnit.SECONDS).getName());
+
+            Department updated = departmentRepository.findById(savedDepartment.getId()).orElseThrow();
+
+            assertTrue(
+                    updated.getName().equals("Research") ||
+                            updated.getName().equals("Finance")
+            );
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    //concurrent updates verification with redis lock
+    @Test
+    void secondUpdateShouldWaitUntilFirstLockIsReleased() throws Exception {
+        Department department = new Department();
+        department.setName("Engineering");
+        Department savedDepartment = departmentRepository.saveAndFlush(department);
+
+        String lockKey = "lock.departments:" + savedDepartment.getId();
+        String lockToken = UUID.randomUUID().toString();
+
+        boolean lockCreated = stringRedisTemplate.opsForValue()  // setIfAbsent() means:- If the Redis key does not exist, create it with our token.- If the key already exists, do not overwrite it.
+                .setIfAbsent(lockKey, lockToken, Duration.ofMinutes(5));
+
+        assertTrue(Boolean.TRUE.equals(lockCreated)); //ensure the test actually granted the lock before proceeding
+        //We want our test to act as Request A's lock owner. The actual service call from Request B will then encounter the existing lock and have to wait.
+
+        //simulate Request B attempting to update the department while our test is holding the Redis lock.
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+
+        //add a signal that request B has started executing
+        CountDownLatch requestStarted = new CountDownLatch(1);
+        try {
+
+
+            Future<DepartmentResponse> secondUpdate = executor.submit(() -> {
+                requestStarted.countDown(); //Signal that Request B has started
+                DepartmentRequest request = new DepartmentRequest();
+                request.setName("Finance");
+
+                return departmentService.updateDepartment(savedDepartment.getId(), request);
+            });
+            // Wait for Request B to start
+            assertTrue(requestStarted.await(5, TimeUnit.SECONDS));
+            // Verify Request B hasn't completed while lock is held
+            Thread.sleep(200);
+            assertFalse(secondUpdate.isDone());
+
+            // Release Request A's lock
+            stringRedisTemplate.delete(lockKey);
+            //Now that the lock has been released, Request B should be able to acquire it and complete its update.
+            try {
+                DepartmentResponse response = secondUpdate.get(10, TimeUnit.SECONDS);
+                assertEquals("Finance", response.getName());
+            } catch (TimeoutException e) {
+                secondUpdate.cancel(true);
+                throw e;
+            }
+
+            // Verify MySQL was updated
+            Department updated = departmentRepository.findById(savedDepartment.getId()).orElseThrow();
+            assertEquals("Finance", updated.getName());
+        } finally {
+            // Clean up test resources
+            stringRedisTemplate.delete(lockKey);
+            executor.shutdownNow();
+        }
+    }
+
+    //redis lock renewal
+    @Test
+    void redisLockShouldBeRenewedWhileDepartmentUpdateIsWaiting() throws Exception {
+        Department department = new Department();
+        department.setName("Engineering");
+        Department savedDepartment = departmentRepository.saveAndFlush(department);
+
+        String lockKey = "lock.departments:" + savedDepartment.getId();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        AtomicReference<Future<DepartmentResponse>> updatedFuture = new AtomicReference<>();
+
+        TransactionTemplate rowLockTransation = new TransactionTemplate(transactionManager);
+        rowLockTransation.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        try {
+            rowLockTransation.executeWithoutResult(status -> {
+                //hold the MYSQL row lock
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM department WHERE id =? FOR UPDATE", //locking the MYSQL row
+                        Long.class,
+                        savedDepartment.getId()
+                );
+
+                //start the actual service update in another thread.
+                Future<DepartmentResponse> future = executor.submit(() -> {
+                    DepartmentRequest request = new DepartmentRequest();
+                    request.setName("Research");
+
+                    return departmentService.updateDepartment(savedDepartment.getId(), request);
+                });
+
+                updatedFuture.set(future);
+
+
+                //wait until the service has acquired its redis lock
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+
+                //keep re-trying if redis lock doesnt exist
+                while (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey)
+                        && System.nanoTime() < deadline)) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException e) {
+                        throw new RuntimeException(e);
+                    }
+                }
+                //Confirm the Redis lock exists,
+                assertTrue(Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey)),
+                        "Expected the service to acquire the redis lock");
+
+                //Keep MySQL blocking the update for 12 seconds.
+                try {
+                    Thread.sleep(12_000);  //inside the service would artificially delay production code.
+                } catch (InterruptedException e) {
+                    throw new RuntimeException(e);
+                }
+
+                //Check Redis TTL. It should have been extended by the scheduler
+                Long remainingTtl = stringRedisTemplate.getExpire(lockKey, TimeUnit.SECONDS);
+
+                //after 12 seconds the original 30-second lock would have roughly 18 seconds remaining.
+                // With a successful renewal at the 10-second mark, it should have roughly 28 seconds remaining.
+                assertTrue(remainingTtl != null && remainingTtl > 20,
+                        "Expected redis lock to have been renewed. Remaining TTL: " + remainingTtl);
+
+            });
+            //MYSQL row lock is now released, so the update can finish since the db transaction is over
+
+            //updateFuture.get() retrieves the Future representing our worker's PUT operation.
+            //.get(10, TimeUnit.SECONDS) waits up to 10 seconds for that PUT operation to finish and return its DepartmentResponse.
+            DepartmentResponse response = updatedFuture.get().get(10, TimeUnit.SECONDS);
+
+            assertEquals("Research", response.getName());
+
+            Department updated = departmentRepository.findById(savedDepartment.getId()).orElseThrow();
+            assertEquals("Research", updated.getName());
+
+        } finally {
+            Future<DepartmentResponse> future = updatedFuture.get();
+//We attempt to stop the worker if it is still running and shut down the executor.
+            if (future != null && !future.isDone()) {
+                future.cancel(true);
+            }
+            executor.shutdownNow();
+        }
+
+    }
+
 
 }
