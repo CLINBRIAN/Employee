@@ -29,6 +29,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 @Service
 @RequiredArgsConstructor
@@ -42,125 +43,228 @@ public class DepartmentService {
 
     @Transactional
     public DepartmentResponse createDepartment(DepartmentRequest departmentRequest) {
-        Department department = new Department();
-        department.setName(departmentRequest.getName());
 
-        departmentRepository.save(department);
+        //AtomicReference is used because the lock variables are created inside the transaction callback but needed in finally.
+        AtomicReference<String> lockKeyRef = new AtomicReference<>();
+        AtomicReference<String> lockTokenRef = new AtomicReference<>();
+        AtomicReference<ScheduledFuture<?>> renewalRef = new AtomicReference<>();
 
-        TransactionSynchronizationManager.registerSynchronization(
-                new TransactionSynchronization() {
-                    @Override
-                    public void afterCommit() { //afterCommit method is only for successful commit.
-                        var cache = cacheManager.getCache("department-lists");
+        try {
+            return transactionTemplate.execute(status -> {
+                Department department = new Department();
+                department.setName(departmentRequest.getName());
 
-                        var missingCache = cacheManager.getCache("missing-departments");
+                departmentRepository.saveAndFlush(department);
 
-                        if (cache != null) {
-                            cache.evict("all");
-                        }
-                        if (missingCache != null) {
-                            try {
-                                missingCache.evict(department.getId());
-                            } catch (
-                                    DataAccessException ex) { //if cache not available, we catch DataAccessException exception
-                                log.warn("could not evict negative department cache", ex);
-                            }
-                        }
+                long id = department.getId();
+                String lockKey = "lock.departments:" + id;
+                String lockToken = UUID.randomUUID().toString();
+
+                lockKeyRef.set(lockKey);
+                lockTokenRef.set(lockToken);
+
+                // Acquire the same lock used by GET, UPDATE and DELETE.
+                long start = System.nanoTime();
+
+                while (true) {
+                    if (System.nanoTime() - start >= Duration.ofSeconds(5).toNanos()) {
+                        throw new IllegalStateException("Timed out waiting for Redis lock.");
                     }
-                });
+                    Boolean acquired;
+                    try {
+                        acquired = stringRedisTemplate.opsForValue()
+                                .setIfAbsent(lockKey, lockToken, Duration.ofSeconds(30));
+                    } catch (DataAccessException ex) {
+                        throw new IllegalStateException("Cannot acquire Redis lock.", ex);
+                    }
 
-        return new DepartmentResponse(
-                department.getId(),
-                department.getName()
-        );
+                    if (Boolean.TRUE.equals(acquired)) break;
+
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Interrupted while waiting for Redis lock.", ex);
+                    }
+                }
+                AtomicBoolean lockLost = new AtomicBoolean(false);
+
+                renewalRef.set(redisLockTaskScheduler.scheduleAtFixedRate(() -> {
+                    if (!renewLock(lockKey, lockToken)) {
+                        lockLost.set(true);
+                    }
+                }, Duration.ofSeconds(10)));
+
+                TransactionSynchronizationManager.registerSynchronization(
+                        new TransactionSynchronization() {
+                            //is more useful because it catches lock loss during the transaction.
+                            @Override
+                            public void beforeCommit(boolean readOnly) {
+                                if (lockLost.get()) {
+                                    throw new IllegalStateException(
+                                            "Redis lock ownership lost. Aborting department creation.");
+                                }
+                            }
+
+                            @Override
+                            public void afterCommit() { //afterCommit method is only for successful commit.
+                                var cache = cacheManager.getCache("department-lists");
+
+                                var missingCache = cacheManager.getCache("missing-departments");
+
+                                try {
+                                    if (cache != null) {
+                                        cache.evict("all");
+                                    }
+                                    if (missingCache != null) {
+                                        missingCache.evict(id);
+                                    }
+                                }catch (DataAccessException e){
+                                    log.error("Could not invalidate department caches after creation.", e);
+                                }
+
+                            }
+                        });
+                if (lockLost.get()) {
+                    throw new IllegalStateException("Redis lock ownership lost.");
+                }
+                return new DepartmentResponse(
+                        department.getId(),
+                        department.getName()
+                );
+
+            });
+
+        } finally {
+            //stop renewal
+            ScheduledFuture<?> renewalTask = renewalRef.get();
+
+            if (renewalTask != null) {
+                renewalTask.cancel(false);
+            }
+
+            String key = lockKeyRef.get();
+            String token = lockTokenRef.get();
+
+            if (key != null && token != null) {
+                try {
+                    stringRedisTemplate.execute(
+                            RELEASE_LOCK_SCRIPT,
+                            List.of(key),
+                            token);
+                } catch (DataAccessException ex) {
+                    log.warn("Could not release Redis lock. It will expire automatically.", ex);
+                }
+            }
+        }
+
     }
 
-    /// /The distributed locking flow
-    /// 1. Check Redis cache first.
-    /// 2. If there's a miss, try acquiring the department-specific Redis lock.
-    /// 3. Only the request that acquires the lock can load from MySQL.
-    /// 4. Other requests wait and repeatedly check Redis.
-    /// 5. The lock owner populates Redis and releases the lock.
     public DepartmentResponse getDepartmentById(Long id) {
         Cache cache = cacheManager.getCache("departments"); //normal department cache
-
-        if (cache == null) {
-            return loadDepartment(id);
-        }
-
-        DepartmentResponse cached = getCacheDepartment(cache, id);
-        if (cached != null) {
-            return cached;
-        }
-//Check the normal departments cache.
-//Check missing-departments.
-//If the ID is recorded as missing, throw DepartmentNotFoundException without querying MySQL.
-// Otherwise, continue with your existing distributed-lock logic.
-//If MySQL confirms the department doesn't exist, store a negative-cache entry for 30 seconds.
         Cache missingCache = cacheManager.getCache("missing-departments"); //missing-departments cache
 
-        if (isDepartmentMissing(missingCache, id)) {
-            throw new DepartmentNotFoundException("department not found");
-        }
         String lockKey = "lock.departments:" + id;
         String lockToken = UUID.randomUUID().toString(); //The unique UUID identifies the lock owner.
 
-        while (true) {
-            Boolean lockAcquired;
+        long lockWaitStart = System.nanoTime();
 
+        while (true) {
+            if (System.nanoTime() - lockWaitStart >= Duration.ofSeconds(5).toNanos()) {
+                throw new IllegalStateException("Timed out waiting to acquire Redis lock.");
+            }
+
+            Boolean lockAcquired;
             try {
+
                 lockAcquired = stringRedisTemplate.opsForValue()
                         .setIfAbsent(lockKey, lockToken, Duration.ofSeconds(30)); //setIfAbsent() performs atomic lock acquisition. 30-second expiry prevents a permanently abandoned lock if an application instance crashes.
             } catch (DataAccessException ex) {
-                log.warn("RedisLock unavailable. Falling back to database", ex);
+                log.warn("RedisLock unavailable. Cannot safely acquire department lock.", ex);
 
-                try {
-                    return loadDepartment(id);
-                } catch (DepartmentNotFoundException notFound) {
-                    cacheMissingDepartment(missingCache, id);
-                    throw notFound;
-                }
+                throw new IllegalStateException("Cannot retrieve department while Redis locking is unavailable.", ex);
             }
+            //Acquire Redis lock.
+            //Start lock renewal.
+            //Check the normal cache.
+            //If found, return the cached response.
+            //Otherwise, continue to MySQL.
             if (Boolean.TRUE.equals(lockAcquired)) {
+                //the lock is still not lost
+                AtomicBoolean lockLost = new AtomicBoolean(false);
                 //we want to renew the lock if not done, immediately
-                ScheduledFuture<?> renewalTask = redisLockTaskScheduler.scheduleAtFixedRate(() ->
-                        renewLock(lockKey, lockToken), Duration.ofSeconds(10)
-                );
+                ScheduledFuture<?> renewalTask = null;
                 try {
-                    //check cache again after acquiring the lock
-                    cached = getCacheDepartment(cache, id);
+                    renewalTask = redisLockTaskScheduler.scheduleAtFixedRate(() -> {
+                                if (!renewLock(lockKey, lockToken)) {
+                                    lockLost.set(true);
+                                }
+                            }, Duration.ofSeconds(10)
+                    );
 
+                    //check negative caching while holding the lock
+                    if (isDepartmentMissing(missingCache, id)) {
+                        if (lockLost.get()) {
+                            throw new IllegalStateException("redis lock lost while checking negative caching");
+                        }
+                        throw new DepartmentNotFoundException("department not found");
+                    }
+
+                    // Check the normal cache while holding the lock
+                    DepartmentResponse cached = getCacheDepartment(cache, id);
+                    //Check whether the lock was lost.
+                    if (lockLost.get()) {
+                        throw new IllegalStateException("Redis lock ownership lost while loading the department");
+                    }
+                    //lock-loss check must happen before returning a cache hit.
                     if (cached != null) {
                         return cached;
                     }
-                    if (isDepartmentMissing(missingCache, id)) {
-                        throw new DepartmentNotFoundException("department not found");
-                    }
-                    //only lock the owner loads from MYSQL
-                    // DepartmentResponse response = loadDepartment(id);
-                    //This is where the pieces come together:
-                    //The request misses the normal department cache.It misses the negative cache.It acquires the distributed lock.It checks both caches again.
-                    //It calls loadDepartment(id).MySQL confirms the department doesn't exist.DepartmentNotFoundException is thrown.We catch that exception and store true in the negative cache.
-                    //We rethrow the exception so the client still receives 404.
+
+                    //cache miss: retrieve department from MySQL
                     DepartmentResponse response;
                     try {
                         response = loadDepartment(id);
-                        ///this is where I included my sleep method for testing cache concurrency problem
                     } catch (DepartmentNotFoundException ex) {
+                        if (lockLost.get()) {
+                            throw new IllegalStateException(
+                                    "Redis lock ownership lost while loading department");
+                        }
+                        //cache the missing ID only if the lock is still owned.
                         cacheMissingDepartment(missingCache, id);
+                        if (lockLost.get()) {
+                            throw new IllegalStateException(
+                                    "Redis lock ownership lost while loading department");
+                        }
                         throw ex;
                     }
 
+                    //immediately before we populate the cache, we need to check;
+                    if (lockLost.get()) {
+                        throw new IllegalStateException(
+                                "Redis lock ownership lost while loading department."
+                        );
+                    }
+
+                    //populate the normal department cache
                     try {
                         cache.put(id, response);
                     } catch (DataAccessException ex) {
                         log.warn("could not populate department cache.", ex);
                     }
 
+                    if (lockLost.get()) {
+                        throw new IllegalStateException(
+                                "Redis lock ownership lost while loading department."
+                        );
+                    }
+
                     return response;
                 } finally {
-                    //renewal task is cancelled when the lock owner finishes, before releasing the Redis lock.
-                    renewalTask.cancel(false);
+                    // Stop lock renewal before releasing the lock.
+                    if (renewalTask != null) {
+                        renewalTask.cancel(false); //we use false; prevents future executions but lets an already-running task finish.
+                    }
                     //release only if this request still owns the lock
                     try {
                         stringRedisTemplate.execute(
@@ -173,16 +277,10 @@ public class DepartmentService {
                     }
                 }
             }
-            //The second cache check prevents unnecessary database queries after waiting.
-            //another request owns the lock. check whether it populated the cache.
-            // cached = getCacheDepartment(cache, id);
 
-            if (isDepartmentMissing(missingCache, id)) {
-                throw new DepartmentNotFoundException("department not found");
-            }
             try {
                 Thread.sleep(50); //This pauses the current thread for 50 milliseconds before retrying.
-            } catch (Exception ex) {
+            } catch (InterruptedException ex) {
                 Thread.currentThread().interrupt();
                 throw new IllegalStateException("interrupted while waiting for Redis lock.", ex);
             }
@@ -191,19 +289,11 @@ public class DepartmentService {
 
     private DepartmentResponse loadDepartment(Long id) {
         log.info("Loading department {} from database", id);
-        ////for testing reasons
-//        try {
-//            Thread.sleep(45_000);
-//        }catch (InterruptedException ex){
-//            Thread.currentThread().interrupt();
-//            throw new RuntimeException(ex);
-//        }
         Department department = departmentRepository.findById(id).orElse(null);
 
         if (department == null) {
             throw new DepartmentNotFoundException("department not found");
         }
-
 
         return new DepartmentResponse(
                 department.getId(),
@@ -221,7 +311,7 @@ public class DepartmentService {
         } catch (
                 DataAccessException ex) { //If Redis fails, we don't want the application to become unavailable.We log the failure and allow the application to fall back to MySQL.
             log.warn("could not read negative department cache. ", ex);
-            return false;
+            throw new IllegalStateException("Cannot safely check negative department cache.", ex);
         }
     }
 
@@ -234,6 +324,7 @@ public class DepartmentService {
             cache.put(id, true);
         } catch (DataAccessException ex) {
             log.warn("could not store negative department cache. ", ex);
+            throw new IllegalStateException("could not update negative department cache", ex);
         }
     }
 
@@ -272,10 +363,14 @@ public class DepartmentService {
     }
 
     private DepartmentResponse getCacheDepartment(Cache cache, Long id) {
+        if (cache == null) {
+            return null;
+        }
         try {
             return cache.get(id, DepartmentResponse.class);
         } catch (DataAccessException ex) {
-            return null;
+            log.error("could not read department cache", ex);
+            throw new IllegalStateException("Could not safely read department cache.", ex);
         }
     }
 
@@ -334,7 +429,7 @@ public class DepartmentService {
         ScheduledFuture<?> renewalTask = null;
 
         try {
-
+                //if token matches, then renew
             renewalTask = redisLockTaskScheduler.scheduleAtFixedRate(() -> {
                 if (!renewLock(lockKey, lockToken)) {
                     lockLost.set(true);           //true here means we have lost the lock
@@ -352,6 +447,8 @@ public class DepartmentService {
 
                 department.setName(request.getName()); //saved through dirty checking
                 //Register the after-commit callback, this is for cache evict
+                departmentRepository.flush(); // Force Hibernate to send the UPDATE to MySQL but not committed
+
                 TransactionSynchronizationManager.registerSynchronization(
                         new TransactionSynchronization() {
                             @Override
@@ -369,7 +466,8 @@ public class DepartmentService {
                         }
                 );
                 if (lockLost.get()) {
-                    throw new IllegalStateException("Redis lock ownership lost. Aborting department update.");
+                    throw new IllegalStateException(
+                            "Redis lock ownership lost. Aborting department update.");
                 }
                 return new DepartmentResponse(
                         department.getId(),
@@ -377,7 +475,9 @@ public class DepartmentService {
                 );
             });
         } finally {   //for clean up
-            renewalTask.cancel(false);
+            if (renewalTask != null) {
+                renewalTask.cancel(false);
+            }
             //release Redis lock will go here
             try {
                 stringRedisTemplate.execute(
@@ -391,31 +491,92 @@ public class DepartmentService {
         }
     }
 
-    @Transactional
     public void deleteDepartment(Long id) {
-        Department department = departmentRepository.findById(id).orElseThrow(() ->
-                new DepartmentNotFoundException("department not found"));
 
-        if (!department.getEmployees().isEmpty()) {
-            throw new DepartmentHasEmployeesException("Cannot delete department because it has employees");
-        }
-        departmentRepository.delete(department);
+        String lockKey = "lock.departments:" + id;
+        String lockToken = UUID.randomUUID().toString();
 
-        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-            @Override
-            public void afterCommit() {
-                var cache = cacheManager.getCache("departments");
-                var listCache = cacheManager.getCache("department-lists");
+        long lockWaitStart = System.nanoTime();
 
-                if (cache != null) {
-                    cache.evict(id);
-                }
-                if (listCache != null) {
-                    listCache.evict("all");
-                }
+        while (true) {
+            if (System.nanoTime() - lockWaitStart >= Duration.ofSeconds(5).toNanos()) {
+                throw new IllegalStateException("Timed out waiting to acquire Redis lock.");
             }
-        });
+
+            Boolean acquired;
+            try {
+                acquired = stringRedisTemplate.opsForValue()
+                        .setIfAbsent(lockKey, lockToken, Duration.ofSeconds(30));
+            } catch (DataAccessException ex) {
+                throw new IllegalStateException("Cannot acquire Redis lock for department deletion.", ex);
+            }
+
+            if (Boolean.TRUE.equals(acquired)) {
+                break;
+            }
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while waiting for Redis lock.", ex);
+            }
+        }
+
+        AtomicBoolean lockLost = new AtomicBoolean(false);
+        ScheduledFuture<?> renewalTask = null;
+
+        try {
+            renewalTask = redisLockTaskScheduler.scheduleAtFixedRate(() -> {
+                if (!renewLock(lockKey, lockToken)) {
+                    lockLost.set(true);
+                }
+            }, Duration.ofSeconds(10));
+            transactionTemplate.execute(status -> {
+
+                if (lockLost.get()) {
+                    throw new IllegalStateException("Redis lock ownership lost.");
+                }
+
+                Department department = departmentRepository.findById(id)
+                        .orElseThrow(() -> new DepartmentNotFoundException("department not found"));
+
+                if (!department.getEmployees().isEmpty()) {
+                    throw new DepartmentHasEmployeesException(
+                            "Cannot delete department because it has employees");
+                }
+
+                departmentRepository.delete(department);
+                departmentRepository.flush();
+
+                if (lockLost.get()) {
+                    throw new IllegalStateException("Redis lock ownership lost. Aborting deletion.");
+                }
+
+                TransactionSynchronizationManager.registerSynchronization(
+                        new TransactionSynchronization() {
+                            @Override
+                            public void afterCommit() {
+                                var cache = cacheManager.getCache("departments");
+                                var listCache = cacheManager.getCache("department-lists");
+
+                                if (cache != null) cache.evict(id);
+                                if (listCache != null) listCache.evict("all");
+                            }
+                        });
+
+                return null;
+            });
+        } finally {
+            if (renewalTask != null) {
+                renewalTask.cancel(false);
+            }
+            try {
+                stringRedisTemplate.execute(RELEASE_LOCK_SCRIPT, List.of(lockKey), lockToken);
+            } catch (DataAccessException ex) {
+                log.warn("Could not release Redis lock. It will expire automatically.", ex);
+            }
+        }
     }
-
-
 }
+
+
