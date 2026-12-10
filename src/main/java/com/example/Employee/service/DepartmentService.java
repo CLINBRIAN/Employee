@@ -41,7 +41,6 @@ public class DepartmentService {
     private final TaskScheduler redisLockTaskScheduler;
     private final TransactionTemplate transactionTemplate;
 
-    @Transactional
     public DepartmentResponse createDepartment(DepartmentRequest departmentRequest) {
 
         //AtomicReference is used because the lock variables are created inside the transaction callback but needed in finally.
