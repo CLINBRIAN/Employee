@@ -81,8 +81,6 @@ public class EmployeeService {
     public EmployeeResponse getEmployeeById(Long id) {                     //API representation
         Employee employee = findEmployeeById(id);
 
-        System.out.println("Department  " + employee.getDepartment().getName());
-
         return toResponse(employee);
 
     }

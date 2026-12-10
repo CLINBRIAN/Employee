@@ -160,6 +160,14 @@ public class DepartmentService {
 
     }
 
+//Acquire Redis lock.
+//Schedule lock renewal every 10 seconds.
+//Check missing-departments cache.
+//Check departments cache.
+//If there's a cache miss, fetch from MySQL.
+//Populate the cache.
+//Cancel lock renewal.
+//Release the Redis lock.
     public DepartmentResponse getDepartmentById(Long id) {
         Cache cache = cacheManager.getCache("departments"); //normal department cache
         Cache missingCache = cacheManager.getCache("missing-departments"); //missing-departments cache
@@ -469,6 +477,7 @@ public class DepartmentService {
                     throw new IllegalStateException(
                             "Redis lock ownership lost. Aborting department update.");
                 }
+
                 return new DepartmentResponse(
                         department.getId(),
                         department.getName()

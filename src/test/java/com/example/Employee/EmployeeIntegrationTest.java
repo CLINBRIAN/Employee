@@ -12,7 +12,6 @@ import com.example.Employee.repository.UserRepository;
 import com.example.Employee.service.AuditLogService;
 import com.example.Employee.service.DepartmentService;
 import com.example.Employee.service.UserService;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.security.Keys;
 import org.junit.jupiter.api.BeforeEach;
@@ -23,6 +22,7 @@ import org.springframework.boot.resttestclient.TestRestTemplate;
 import org.springframework.boot.resttestclient.autoconfigure.AutoConfigureTestRestTemplate;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.cache.CacheManager;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
@@ -30,7 +30,6 @@ import org.springframework.http.HttpMethod;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.TestPropertySource;
-import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.context.bean.override.mockito.MockitoSpyBean;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
@@ -38,8 +37,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
-
-
 import javax.crypto.SecretKey;
 import javax.sql.DataSource;
 import java.nio.charset.StandardCharsets;
@@ -53,11 +50,10 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
-
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.verify;
+
 
 @AutoConfigureTestRestTemplate
 @Testcontainers
@@ -98,6 +94,8 @@ public class EmployeeIntegrationTest {
 
     @Autowired
     StringRedisTemplate stringRedisTemplate;
+
+    CacheManager cacheManager;
 
     @Autowired
     PlatformTransactionManager transactionManager; //this is for transaction boundary test, to manage transactions.
@@ -1549,6 +1547,10 @@ public class EmployeeIntegrationTest {
             Department updated = departmentRepository.findById(savedDepartment.getId()).orElseThrow();
             assertEquals("Research", updated.getName());
 
+            //to approve that the redis lock is released already
+            assertFalse(Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey)), "" +
+                    "Redis lock should be released after the update");
+
         } finally {
             Future<DepartmentResponse> future = updatedFuture.get();
 //We attempt to stop the worker if it is still running and shut down the executor.
@@ -1557,6 +1559,116 @@ public class EmployeeIntegrationTest {
             }
             executor.shutdownNow();
         }
+    }
+
+    //if the renewal fails
+    @Test
+    void updateDepartmentShouldAbortWhenRedisLockIsLost() throws Exception {
+        Department department = new Department();
+        department.setName("Engineering");
+        Department savedDepartment = departmentRepository.saveAndFlush(department);
+
+        String lockKey = "lock.departments:" + savedDepartment.getId();
+
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        AtomicReference<Future<DepartmentResponse>> updatedFuture = new AtomicReference<>();
+
+        TransactionTemplate rowLockTransaction = new TransactionTemplate(transactionManager);
+        rowLockTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+        try {
+            rowLockTransaction.executeWithoutResult(status -> {
+                jdbcTemplate.queryForObject(
+                        "SELECT id FROM department WHERE id = ? FOR UPDATE",
+                        Long.class,
+                        savedDepartment.getId()
+                );
+
+                Future<DepartmentResponse> future = executor.submit(() -> {
+                    DepartmentRequest request = new DepartmentRequest();
+                    request.setName("Research");
+
+                    return departmentService.updateDepartment(savedDepartment.getId(), request);
+                });
+                updatedFuture.set(future);
+
+                long deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+
+                while (!Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey)) &&
+                        System.nanoTime() < deadline) {
+                    try {
+                        Thread.sleep(50);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                        throw new IllegalStateException("Test interrupted", e);
+                    }
+                }
+                assertTrue(Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey)));
+
+                //simulate loss of lock ownership
+                stringRedisTemplate.delete(lockKey);
+
+                //Allow the scheduled renewal to detect the lost lock
+
+                try {
+                    Thread.sleep(12_000);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new IllegalStateException("Test interrupted", e);
+                }
+
+            });
+            Future<DepartmentResponse> future = updatedFuture.get();
+
+            assertThrows(ExecutionException.class,
+                    () -> future.get(10, TimeUnit.SECONDS));
+
+            Department unchanged = departmentRepository.findById(savedDepartment.getId()).orElseThrow();
+            assertEquals("Engineering", unchanged.getName());
+        } finally {
+            Future<DepartmentResponse> future = updatedFuture.get();
+
+            if (future != null && !future.isDone()) {
+                future.cancel(true);
+            }
+            executor.shutdownNow();
+        }
+    }
+
+//    @Test
+//    void getDepartmentByIdShouldReturnCachedDepartment(){
+//        Department department = new Department();
+//        department.setName("Engineering");
+//
+//        department= departmentRepository.save(department);
+//
+//        DepartmentResponse expected = new DepartmentResponse(department.getId(), "Engineering");
+//
+//        Cache cache = cacheManager.getCache("departments");
+//        assertNull(cache);
+//
+//        cache.put(department.getId(), expected);
+//
+//        //act
+//        DepartmentResponse actual = departmentService.getDepartmentById(department.getId());
+//
+//        //assert
+//        assertEquals(expected, actual);
+//
+//    }
+    @Test
+    void deleteDepartmentShouldReleaseRedisLock(){
+
+        Department department = new Department();
+        department.setName("Engineering");
+
+        Department saved = departmentRepository.saveAndFlush(department);
+
+        String lockKey = "lock.departments:" + saved.getId();
+        departmentService.deleteDepartment(saved.getId());
+
+        assertFalse(Boolean.TRUE.equals(stringRedisTemplate.hasKey(lockKey)),
+                "Redis lock should be released after department deletion");
 
     }
 

@@ -51,6 +51,7 @@ services:
          #hostname is redis bcos that's the compose service name.
         SPRING_DATA_REDIS_HOST: redis
         SPRING_DATA_REDIS_PORT: 6379
+        SPRING_DATA_REDIS_PASSWORD: ${REDIS_PASSWORD}
 
        healthcheck:
           test: [ "CMD", "curl", "-f", "http://localhost:8080/actuator/health" ]
@@ -66,6 +67,9 @@ services:
            limits:
              memory: 768M
              cpus: "1.0"
+       networks:
+         - default
+         - redis-network
 
   prometheus:
     image: prom/prometheus:latest
@@ -98,30 +102,46 @@ services:
 
   redis:
     image: redis:7-alpine
-    ports:
+    ports:  #->API and exporter communicate with Redis internally through Docker's network, so they don't need 6379:6379 exposed to the host.
       - "127.0.0.1:6379:6379"
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}"]
     healthcheck:
-     test: [ "CMD", "redis-cli", "ping" ]
+     test: ["CMD-SHELL", "redis-cli -a \"$${REDIS_PASSWORD}\" ping"]
      interval: 10s
      timeout: 5s
      retries: 5
     restart: unless-stopped
+    networks:
+      - redis-network
+      - redis-host-access
 
   redis-exporter:
     image: oliver006/redis_exporter:latest
     environment:
-      REDIS_ADDR: redis://redis:6379
+     REDIS_ADDR: redis://redis:6379 #redis: //redis:6379 tells the exporter where Redis is running.
+     REDIS_PASSWORD: ${REDIS_PASSWORD} #authenticates it with Redis.
     depends_on:
       redis:
         condition: service_healthy
     restart: unless-stopped
+    networks:
+      - default
+      - redis-network
 
 volumes:
  mysql_data:
  prometheus_data:
  grafana_data:
 
-
+#to remove redis from the network accessible by any other container in the same network, and shows redis remain internal
+networks:
+  redis-network:
+    internal: true
+#this is a bridge network for maven:(localhost)
+  redis-host-access:
+    driver: bridge
 
 
 
