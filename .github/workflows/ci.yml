@@ -9,6 +9,9 @@ on:
 
 permissions:
   contents: read
+  #allows repository checkout.
+  packages: write
+  #permission. allows the workflow to publish container images to GHCR.
 
 jobs:
   build:
@@ -62,6 +65,8 @@ jobs:
           retention-days: 7
 
   deploy:
+    #deploy condition: only runs on push to master not on all requests.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     needs: build
     environment: production
@@ -78,4 +83,37 @@ jobs:
       - name: Verify downloaded JAR
         run: ls -lh downloaded-artifact
 
+         # docker image build. This creates target/ on the new runner and copies the downloaded, tested JAR into it.
+      - name: Prepare JAR for Docker build
+        run: |
+          mkdir -p target
+          cp downloaded-artifact/*.jar target/
+
+      #image tag
+      - name: Build Docker image
+        run: |
+          docker build \
+            -t employee-api:${{ github.sha }} \ .
+
+        #let's verify the image locally on the GitHub runner.
+      - name: Verify Docker image
+        run: docker images employee-api
+
+        #authenticate with GHCR
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+        #let's give the image its GHCR name.
+      - name: Tag Docker image for GHCR
+        run: |
+          IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker tag employee-api:${GITHUB_SHA} "$IMAGE_NAME:${GITHUB_SHA}"
+
+        #add the publishing/push step immediately
+      - name: Push Docker image to GHCR
+        run: |
+          IMAGE_NAME="ghcr.io/${GITHUB_REPOSITORY,,}"
+          docker push "$IMAGE_NAME:${GITHUB_SHA}"
+
+      #--> and the image is now ready to be published
 
