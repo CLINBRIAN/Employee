@@ -61,5 +61,20 @@ jobs:
           path: target/*.jar
           retention-days: 7
 
+  deploy:
+    runs-on: ubuntu-latest
+    needs: build
+
+    #download the artifact
+    steps:
+      - name: Download application JAR
+        uses: actions/download-artifact@v4
+        with:
+          name: employee-api
+          path: downloaded-artifact
+
+         #verify that the JAR actually arrived in the second job
+      - name: Verify downloaded JAR
+        run: ls -lh downloaded-artifact
 
 
