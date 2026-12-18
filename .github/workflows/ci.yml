@@ -93,7 +93,8 @@ jobs:
       - name: Build Docker image
         run: |
           docker build \
-            -t employee-api:${{ github.sha }} \ .
+            -t employee-api:${{ github.sha }} \
+            .
 
         #let's verify the image locally on the GitHub runner.
       - name: Verify Docker image
