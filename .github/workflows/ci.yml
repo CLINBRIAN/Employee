@@ -54,3 +54,12 @@ jobs:
       - name: Build and run tests
         run: ./mvnw -B clean verify
 
+      - name: Upload application JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: employee-api
+          path: target/*.jar
+          retention-days: 7
+
+
+
