@@ -71,7 +71,6 @@ jobs:
     needs: build
     environment: production
 
-    #download the artifact
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
