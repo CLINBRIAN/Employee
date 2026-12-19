@@ -57,12 +57,12 @@ jobs:
       - name: Build and run tests
         run: ./mvnw -B clean verify
 
-      - name: Upload application JAR
-        uses: actions/upload-artifact@v4
-        with:
-          name: employee-api
-          path: target/*.jar
-          retention-days: 7
+#      - name: Upload application JAR
+#        uses: actions/upload-artifact@v4
+#        with:
+#          name: employee-api
+#          path: target/*.jar
+#          retention-days: 7
 
   deploy:
     #deploy condition: only runs on push to master not on all requests.
@@ -75,21 +75,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download application JAR
-        uses: actions/download-artifact@v4
-        with:
-          name: employee-api
-          path: downloaded-artifact
+#the new docker file builds its JAR file using maven. it no longer needs downloaded JAR.
+#      - name: Download application JAR
+#        uses: actions/download-artifact@v4
+#        with:
+#          name: employee-api
+#          path: downloaded-artifact
 
          #verify that the JAR actually arrived in the second job
-      - name: Verify downloaded JAR
-        run: ls -lh downloaded-artifact
+#      - name: Verify downloaded JAR
+#        run: ls -lh downloaded-artifact
 
          # docker image build. This creates target/ on the new runner and copies the downloaded, tested JAR into it.
-      - name: Prepare JAR for Docker build
-        run: |
-          mkdir -p target
-          cp downloaded-artifact/*.jar target/
+#      - name: Prepare JAR for Docker build
+#        run: |
+#          mkdir -p target
+#          cp downloaded-artifact/*.jar target/
 
       # Packages the JAR into a Docker image.
       - name: Build Docker image
@@ -120,3 +121,8 @@ jobs:
 
       #--> and the image is now ready to be published
 
+     #his step calls Render's Deploy Hook only after approval and after the image push succeeds.
+      - name: Trigger Render deployment
+        run: curl -fsS -X POST "$RENDER_DEPLOY_HOOK_URL"
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
