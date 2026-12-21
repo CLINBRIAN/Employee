@@ -28,6 +28,7 @@ public class UserService {
     private final PasswordEncoder passwordEncoder;
     private final EmployeeRepository employeeRepository;
 
+
     @Transactional
     public UserResponse createUser(UserRequest userRequest) {
         Employee employee = employeeRepository.findById(userRequest.getEmployeeId()).orElseThrow(() ->
@@ -37,6 +38,10 @@ public class UserService {
             throw new UserAlreadyExistsException("username already exists");
         }
         //Does employee already have an account?
+        System.out.println("Employee ID received: " + userRequest.getEmployeeId());
+
+        System.out.println("Account exists: " +
+                userRepository.existsByEmployeeId(userRequest.getEmployeeId()));
         if (userRepository.existsByEmployeeId(userRequest.getEmployeeId())) {
             throw new EmployeeAlreadyHasUserException("employee already has a user account");
         }
