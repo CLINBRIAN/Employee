@@ -95,8 +95,6 @@ public class EmployeeIntegrationTest {
     @Autowired
     StringRedisTemplate stringRedisTemplate;
 
-    CacheManager cacheManager;
-
     @Autowired
     PlatformTransactionManager transactionManager; //this is for transaction boundary test, to manage transactions.
 
@@ -206,6 +204,9 @@ public class EmployeeIntegrationTest {
                 departmentRequest,
                 DepartmentResponse.class
         );
+        System.out.println("STATUS: " + departmentResponse.getStatusCode());
+        System.out.println("BODY: " + departmentResponse.getBody());
+
         assertEquals(201, departmentResponse.getStatusCode().value());
         assertNotNull(departmentResponse.getBody());
 
@@ -504,13 +505,13 @@ public class EmployeeIntegrationTest {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token);
 
-        EmployeePatchRequest patchRequest = new EmployeePatchRequest();
+        EmployeeProfileUpdateRequest patchRequest = new EmployeeProfileUpdateRequest();
         patchRequest.setEmail("test110@mail.com");
 
-        HttpEntity<EmployeePatchRequest> httpEntity = new HttpEntity<>(patchRequest, headers);
+        HttpEntity<EmployeeProfileUpdateRequest> httpEntity = new HttpEntity<>(patchRequest, headers);
 
         var response1 = restTemplate.exchange(
-                "/employees/" + employee.getId(),
+                "/employees/me",
                 HttpMethod.PATCH,
                 httpEntity,
                 String.class
@@ -1109,7 +1110,7 @@ public class EmployeeIntegrationTest {
         HttpEntity<Void> httpEntity = new HttpEntity<>(headers);
 
         var response2 = restTemplate.exchange(
-                "/employees/" + employee.getId(),
+                "/employees/me",
                 HttpMethod.GET,
                 httpEntity,
                 EmployeeResponse.class
@@ -1233,7 +1234,7 @@ public class EmployeeIntegrationTest {
             var user = new User();
             user.setUsername("user");
             user.setPassword(passwordEncoder.encode("123"));
-            user.setRole(Role.USER);
+            user.setRole(Role.ADMIN);
             user.setEmployee(employee);
             userRepository.save(user);
 

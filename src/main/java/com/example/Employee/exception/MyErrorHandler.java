@@ -81,5 +81,9 @@ public class MyErrorHandler {
         return ResponseEntity.status(403).body(exception.getMessage());
     }
 
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<String> handleIllegalArgumentException(IllegalArgumentException ex){
+        return ResponseEntity.badRequest().body(ex.getMessage());
+    }
 
 }

@@ -1,20 +1,21 @@
 package com.example.Employee.service;
 
-import com.example.Employee.dto.EmployeePatchRequest;
-import com.example.Employee.dto.EmployeeRequest;
-import com.example.Employee.dto.EmployeeResponse;
-import com.example.Employee.dto.EmployeeSummary;
+import com.example.Employee.dto.*;
 
 import com.example.Employee.exception.DepartmentNotFoundException;
 import com.example.Employee.exception.EmployeeNotFoundException;
 import com.example.Employee.model.Department;
+import com.example.Employee.model.User;
 import com.example.Employee.repository.DepartmentRepository;
+import com.example.Employee.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import com.example.Employee.model.Employee;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.stereotype.Service;
 import com.example.Employee.repository.EmployeeRepository;
 import org.springframework.transaction.annotation.Isolation;
@@ -30,6 +31,7 @@ public class EmployeeService {
     private final EmployeeRepository employeeRepository;
     private final DepartmentRepository departmentRepository;
     private final AuditLogService auditLogService;
+    private final UserRepository userRepository;
 
     //    public Employee addEmployee(Employee employee) {    //this was before DTO
 //        return employeeRepository.save(employee);
@@ -75,8 +77,7 @@ public class EmployeeService {
 
     //USING DTO
 
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN') or " +
-            "@employeeSecurity.canModify(authentication, #id)")
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Transactional(readOnly = true)
     public EmployeeResponse getEmployeeById(Long id) {                     //API representation
         Employee employee = findEmployeeById(id);
@@ -95,9 +96,7 @@ public class EmployeeService {
                 .toList();
     }
 
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN') or" +
-            "@employeeSecurity.canModify(authentication, #id)"   //users now can modify their own profiles
-    )
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public EmployeeResponse updateEmployee(EmployeeRequest updatedEmployee, Long id) {
         //code before when using Optional<Employee> as return type
@@ -153,13 +152,18 @@ public class EmployeeService {
 //Only non-null fields change     ↓
 //save()     ↓
 //database updated
-    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN') or" +
-            "@employeeSecurity.canModify(authentication, #id)"
-    )
+    @PreAuthorize("hasAnyRole('ADMIN', 'SUPER_ADMIN')")
     @Transactional
     public EmployeeResponse patchEmployee(EmployeePatchRequest patchRequest, Long id) {
 
         Employee employee = findEmployeeById(id);
+        //validation for blank strings
+        if (patchRequest.getName() != null && patchRequest.getName().isBlank()){
+            throw new IllegalArgumentException("Name cannot be blank");
+        }
+        if (patchRequest.getPhoneNumber() != null && patchRequest.getPhoneNumber().isBlank()){
+            throw new IllegalArgumentException("phone number cannot be blank");
+        }
 
         if (patchRequest.getName() != null) {
             employee.setName(patchRequest.getName());
@@ -182,6 +186,48 @@ public class EmployeeService {
         //employeeRepository.save(employee);
 
         auditLogService.logAction("UPDATE", "Employee", employee.getId());
+
+        return toResponse(employee);
+    }
+
+    //user can now patch the required fields
+    @PreAuthorize("hasRole('USER')")
+    @Transactional
+    public EmployeeResponse patchMyProfile(EmployeeProfileUpdateRequest request, Authentication authentication){
+        User user  = userRepository.findByUsername(authentication.getName())
+                .orElseThrow(()-> new UsernameNotFoundException("User not found"));
+
+        Employee employee = user.getEmployee();
+        //validate for blank string fields
+        if (request.getName() != null && request.getName().isBlank()){
+            throw new IllegalArgumentException("Name cannot be blank");
+        }
+        if (request.getPhoneNumber() != null && request.getPhoneNumber().isBlank()){
+            throw new IllegalArgumentException("phone number cannot be blank");
+        }
+
+        if (request.getName() != null){
+            employee.setName(request.getName());
+        }
+        if (request.getEmail() != null){
+            employee.setEmail(request.getEmail());
+        }
+        if (request.getPhoneNumber() != null){
+            employee.setPhoneNumber(request.getPhoneNumber());
+        }
+
+        auditLogService.logAction("UPDATE", "Employee", employee.getId());
+
+        return toResponse(employee);
+
+    }
+    @PreAuthorize("hasRole('USER')")
+    @Transactional(readOnly = true)
+    public EmployeeResponse getMyProfile(Authentication authentication){
+        User user  = userRepository.findByUsername(authentication.getName())
+                .orElseThrow(() -> new UsernameNotFoundException("User not found"));
+
+        Employee employee = user.getEmployee();
 
         return toResponse(employee);
     }

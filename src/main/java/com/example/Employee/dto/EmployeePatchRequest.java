@@ -13,6 +13,7 @@ public class EmployeePatchRequest {
     private String name;
     @Email
     private String email;
+    @Positive
     private Long departmentId;
     @Positive
     private Double salary;

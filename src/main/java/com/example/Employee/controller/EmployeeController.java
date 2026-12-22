@@ -1,21 +1,22 @@
 package com.example.Employee.controller;
 
-import com.example.Employee.dto.EmployeePatchRequest;
-import com.example.Employee.dto.EmployeeRequest;
-import com.example.Employee.dto.EmployeeResponse;
+import com.example.Employee.dto.*;
 
-import com.example.Employee.dto.EmployeeSummary;
+import com.example.Employee.model.Employee;
 import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 import com.example.Employee.service.EmployeeService;
 
 import java.util.List;
 
 
+@Slf4j
 @RestController  //tells Spring this class handles HTTP requests
 @RequestMapping("/employees")    //this is the baseURL
 @AllArgsConstructor
@@ -57,6 +58,21 @@ public class EmployeeController {
     public ResponseEntity<EmployeeResponse> patchEmployee(@Valid @RequestBody EmployeePatchRequest patchRequest, @PathVariable Long id){
         EmployeeResponse employee = employeeService.patchEmployee(patchRequest, id);
         return ResponseEntity.ok(employee);
+    }
+
+    @GetMapping("/me")
+    public ResponseEntity<EmployeeResponse> getMyProfile(Authentication authentication){
+        EmployeeResponse employee =
+                employeeService.getMyProfile(authentication);
+        return ResponseEntity.ok(employee);
+    }
+
+    @PatchMapping("/me")
+    public ResponseEntity<EmployeeResponse> patchMyProfile(
+            @Valid @RequestBody EmployeeProfileUpdateRequest request, Authentication authentication){
+        EmployeeResponse updateEmployee =
+                employeeService.patchMyProfile(request, authentication);
+        return ResponseEntity.ok(updateEmployee);
     }
 
     @GetMapping("/salary/{salary}")
